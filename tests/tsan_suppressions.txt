@@ -1,0 +1,120 @@
+# ThreadSanitizer suppressions for the ARTPOOL OLC optimistic-read protocol.
+#
+# The ART uses optimistic lock coupling: every structural write (N*::insert,
+# N*::change, N*::remove, N::setPrefix, grow/shrink) happens while holding the
+# node's WRITE lock, while readers traverse WITHOUT locks and validate node
+# versions (readLockOrRestart / checkOrRestart / readUnlockOrRestart).
+#
+# b1-kv Task 2 state: the 16-byte child slots are NO LONGER part of the
+# unsynchronized payload. Every slot word stored in a live node is accessed
+# exclusively through loadSlotRelaxed/storeSlotRelaxed (lock-free relaxed
+# 64-bit atomics, see include/artpool_olc/InlineChildSlot.h), so slot words
+# carry no C++ data race and need no suppression; OLC version validation
+# around the pair supplies whole-snapshot consistency. The retained ART race
+# gate exercises these snapshots while keeping this suppression list empty for
+# slot accesses.
+#
+# What remains suppressed here is the OTHER optimistic node payload that is
+# still read without synchronization while a lock-holding writer updates it:
+# the N4/N16 keys arrays, the N48 childIndex array, the 8-bit count, the
+# N256 exactCount, and the prefix bytes/metadata. A read that races such a
+# structural change always fails the node version validation and retries;
+# the observed value is never acted upon. This is the published OLC protocol
+# (Leis et al.).
+#
+# Only reader-side optimistic-read functions would ideally be suppressed;
+# in practice TSan sometimes fails to restore the historical (reader) stack
+# and then cannot match reader-side suppressions. The write-side node
+# functions below are suppressed as well. Their call sites were manually
+# verified to hold the node's write lock (upgradeToWriteLockOrRestart plus
+# WriteUnlockGuard, e.g. TreeMutation.cpp split/upsert/grow paths). The
+# residual risk — hiding a genuine writer-vs-writer race on node payload —
+# is accepted because (a) every lock upgrade is itself a version CAS whose
+# failure forces a restart, and (b) the retained ART race gate validates
+# structural integrity under concurrency. Tree-level functions (insertImpl/lookup) are
+# deliberately NOT suppressed so races in chat:: callers stay visible.
+# chat:: code (worker-local capacity state, freeze state machine, publication
+# pointers, reader slots) is NOT suppressed.
+#
+# Retained entries, by the non-slot payload they cover (the slot accesses
+# these functions also perform are now atomic and no longer part of the
+# justification):
+#
+#   Write side (under the node write lock):
+#     N::setPrefix          prefix bytes + prefixCount stores
+#     N::insertAndUnlock    structural-insert dispatch (stacks span count and
+#     N::insertGrow         keys/childIndex writers and isFull count reads)
+#     N::removeAndUnlock    structural-remove dispatch (isUnderfull count
+#                           reads; per-type remove stacks)
+#     N4::insert/remove     keys memmove + count stores
+#     N4::change            keys scan reads the shared keys array
+#     N16::insert/remove    keys memmove + count stores
+#     N16::change           keys scan (getChildPos) reads the shared keys array
+#     N48::insert/remove    childIndex + count stores
+#     N48::change           childIndex read
+#     N256::insert/remove   exactCount stores
+#     N256::change          exactCount store
+#
+#   Read side (optimistic, version-validated):
+#     N4::getChild          keys array scan
+#     N16::getChild/getChildPos   keys array (SSE) scan
+#     N48::getChild         childIndex read
+#     N::getChildren + N4/N16/N48::getChildren   keys/childIndex/count reads
+#                           feeding the validated children snapshot
+#     N::getAnyChild        getAnyChildSlot dispatch; per-type getAnyChild
+#                           reads count (N4/N16) or childIndex (N48)
+#     N::getCount           count / N256 exactCount reads
+#     N4/N16/N48::isFull    count reads
+#     N::hasPrefix/getPrefix/getPrefixLength   prefix metadata reads
+#
+# Removed in b1-kv Task 2 (covered repaired slot accesses only, or named
+# functions that no longer exist):
+#     N::change             slot-store dispatch; every stack also contains a
+#                           retained Nx::change frame
+#     N256::getChild        pure slot read (now atomic)
+#     N256::getChildren     pure slot reads (now atomic)
+#     N256::isFull          constant; touches no payload
+#     N::getChild           stale: renamed getChildSlot (header dispatch)
+#     N4::getChildPos       stale: no such function
+#     N48::getChildPos      stale: no such function
+#     N::getAnyChildTid     stale: renamed getAnyChildKey
+#     N4/N16/N48/N256::getCount   stale: count reads live in N::getCount
+#     N::isFull             stale: no such dispatch (per-type isFull retained)
+#     Tree::checkPrefix*    stale: the checkPrefix* family are free functions;
+#                           prefix-byte races are covered from the writer side
+#                           by N::setPrefix and from the reader side by the
+#                           prefix accessors above
+
+race:ARTPOOL_OLC::N::setPrefix
+race:ARTPOOL_OLC::N::insertAndUnlock
+race:ARTPOOL_OLC::N::insertGrow
+race:ARTPOOL_OLC::N::removeAndUnlock
+race:ARTPOOL_OLC::N4::insert
+race:ARTPOOL_OLC::N4::change
+race:ARTPOOL_OLC::N4::remove
+race:ARTPOOL_OLC::N16::insert
+race:ARTPOOL_OLC::N16::change
+race:ARTPOOL_OLC::N16::remove
+race:ARTPOOL_OLC::N48::insert
+race:ARTPOOL_OLC::N48::change
+race:ARTPOOL_OLC::N48::remove
+race:ARTPOOL_OLC::N256::insert
+race:ARTPOOL_OLC::N256::change
+race:ARTPOOL_OLC::N256::remove
+
+race:ARTPOOL_OLC::N4::getChild
+race:ARTPOOL_OLC::N16::getChild
+race:ARTPOOL_OLC::N16::getChildPos
+race:ARTPOOL_OLC::N48::getChild
+race:ARTPOOL_OLC::N::getChildren
+race:ARTPOOL_OLC::N4::getChildren
+race:ARTPOOL_OLC::N16::getChildren
+race:ARTPOOL_OLC::N48::getChildren
+race:ARTPOOL_OLC::N::getAnyChild
+race:ARTPOOL_OLC::N::getCount
+race:ARTPOOL_OLC::N4::isFull
+race:ARTPOOL_OLC::N16::isFull
+race:ARTPOOL_OLC::N48::isFull
+race:ARTPOOL_OLC::N::hasPrefix
+race:ARTPOOL_OLC::N::getPrefix
+race:ARTPOOL_OLC::N::getPrefixLength

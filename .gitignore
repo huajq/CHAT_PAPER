@@ -1,0 +1,15 @@
+# Build outputs
+build/
+build-*/
+out/
+results/
+compile_commands.json
+*.log
+.DS_Store
+
+# Vendor build artifacts and python caches.
+bench/unified/vendor/arctic-shim/target/
+scripts/__pycache__/
+.research-scratch/
+/factor_analysis*.pdf
+/factor_analysis*.png
